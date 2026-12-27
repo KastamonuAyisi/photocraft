@@ -1,0 +1,63 @@
+name: PhotoCraft vectorscope targeted project test (test branch only)
+on:
+  push:
+    branches: ['test/vectorscope-targeted-f441b74c3916']
+    paths: ['.github/workflows/vectorscope-targeted-test.yml']
+permissions:
+  contents: read
+concurrency:
+  group: photocraft-targeted-test-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regression:
+    if: github.repository == 'KastamonuAyisi/photocraft' && github.ref == 'refs/heads/test/vectorscope-targeted-f441b74c3916' && github.event.repository.private == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_TERM_COLOR: never
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact source and isolated workflow commit
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 'f441b74c3916542baf576ce8d4c95d4bf4ccc5f9'
+          test "$(git diff --name-status HEAD^ HEAD)" = "$(printf 'A\t%s' '.github/workflows/vectorscope-targeted-test.yml')"
+          test "$(git hash-object 'crates/algo/src/vectorscope.rs')" = '75820dcb234f5dcf739aea6a50058055064f054c'
+          echo 'Source commit f441b74c3916542baf576ce8d4c95d4bf4ccc5f9; workflow-only commit verified.'
+      - name: Install upstream Linux build prerequisites (hosted runner only)
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev libgtk-3-dev mesa-vulkan-drivers libvulkan1
+      - name: Use repository Rust toolchain with rustfmt
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt
+          rustc +1.100.0 -vV
+          cargo +1.100.0 --version
+          df -h .
+      - name: Targeted package format check
+        run: |
+          set -euo pipefail
+          cargo +1.100.0 fmt -p photocraft-algo -- --check
+      - name: Locked targeted native project regression
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/photocraft-targeted-tests.log"
+          cargo +1.100.0 test --locked -p photocraft-algo --lib 'vectorscope::tests' -- --test-threads=1 2>&1 | tee "$log"
+          grep -F 'test vectorscope::tests::near_black_chromatic_pixels_keep_hue_saturation_and_bins ... ok' "$log"
+          grep -F 'test vectorscope::tests::rgb_primary_positions_neutrals_and_transparency ... ok' "$log"
+          grep -E '^test result: ok\. [1-9][0-9]* passed; 0 failed;' "$log"
+          git diff --exit-code -- Cargo.lock
+          printf '%s\n' 'Targeted native crate tests + package fmt passed; not full workspace CI, GUI, wasm or release.' >> "$GITHUB_STEP_SUMMARY"
