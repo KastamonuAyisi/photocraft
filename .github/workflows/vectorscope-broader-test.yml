@@ -1,0 +1,70 @@
+name: PhotoCraft vectorscope broader native validation (isolated test branch)
+on:
+  push:
+    branches: ['test/vectorscope-broader-f441b74c3916']
+    paths: ['.github/workflows/vectorscope-broader-test.yml']
+permissions:
+  contents: read
+concurrency:
+  group: photocraft-vectorscope-broader-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_BUILD_JOBS: '2'
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_TERM_COLOR: never
+  RUST_TEST_THREADS: '2'
+jobs:
+  native:
+    if: github.repository == 'KastamonuAyisi/photocraft' && github.ref == 'refs/heads/test/vectorscope-broader-f441b74c3916' && github.event.repository.private == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact source and one added test workflow
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 'f441b74c3916542baf576ce8d4c95d4bf4ccc5f9'
+          test "$(git diff --name-status HEAD^ HEAD)" = "$(printf 'A\t%s' '.github/workflows/vectorscope-broader-test.yml')"
+          test "$(git hash-object 'crates/algo/src/vectorscope.rs')" = '75820dcb234f5dcf739aea6a50058055064f054c'
+      - name: Install upstream Linux prerequisites (hosted only)
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev libgtk-3-dev mesa-vulkan-drivers libvulkan1
+      - name: Pinned repository Rust toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.0 --profile minimal --component clippy --component rustfmt
+          rustc +1.100.0 -vV
+          cargo +1.100.0 --version
+          df -h .
+      - name: Full affected native crate tests
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/photocraft-algo-full.log"
+          cargo +1.100.0 test --locked -p photocraft-algo 2>&1 | tee "$log"
+          grep -F 'test vectorscope::tests::near_black_chromatic_pixels_keep_hue_saturation_and_bins ... ok' "$log"
+          grep -F 'test vectorscope::tests::rgb_primary_positions_neutrals_and_transparency ... ok' "$log"
+          grep -E '^test result: ok\. [1-9][0-9]* passed; 0 failed;' "$log"
+          git diff --exit-code -- Cargo.lock
+          df -h .
+      - name: Affected crate all-targets Clippy
+        run: |
+          set -euo pipefail
+          cargo +1.100.0 clippy --locked -p photocraft-algo --all-targets -- -D warnings
+          git diff --exit-code -- Cargo.lock
+      - name: Workspace layer validation (official xtask command)
+        run: |
+          set -euo pipefail
+          cargo +1.100.0 run --locked -p xtask --no-default-features -- layers
+          git diff --exit-code -- Cargo.lock
+          printf '%s\n' 'Full affected crate tests, crate all-targets Clippy and workspace layers passed. WASM remains pending as a separate approved check.' >> "$GITHUB_STEP_SUMMARY"
