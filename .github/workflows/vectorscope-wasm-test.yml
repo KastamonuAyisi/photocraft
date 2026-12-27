@@ -1,0 +1,66 @@
+name: PhotoCraft vectorscope WASM validation (isolated test branch)
+on:
+  push:
+    branches: ['test/vectorscope-wasm-f441b74c3916']
+    paths: ['.github/workflows/vectorscope-wasm-test.yml']
+permissions:
+  contents: read
+concurrency:
+  group: photocraft-vectorscope-wasm-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_BUILD_JOBS: '2'
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_TERM_COLOR: never
+jobs:
+  wasm:
+    if: ${{ github.repository == 'KastamonuAyisi/photocraft' && github.ref == 'refs/heads/test/vectorscope-wasm-f441b74c3916' && github.event.repository.private == false && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact source and one added test workflow
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 'f441b74c3916542baf576ce8d4c95d4bf4ccc5f9'
+          test "$(git diff --name-status HEAD^ HEAD)" = "$(printf 'A\t%s' '.github/workflows/vectorscope-wasm-test.yml')"
+          test "$(git hash-object 'crates/algo/src/vectorscope.rs')" = '75820dcb234f5dcf739aea6a50058055064f054c'
+      - name: Install upstream Linux prerequisites (hosted only)
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev libgtk-3-dev mesa-vulkan-drivers libvulkan1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-i18n
+          ref: 3cce58e1cf01573ef18ab2d80680fa1678045cbb
+          path: craft-i18n
+          persist-credentials: false
+      - name: Pinned repository Rust toolchain and WASM target
+        run: |
+          set -euo pipefail
+          test "$(cat craft-i18n.rev)" = '3cce58e1cf01573ef18ab2d80680fa1678045cbb'
+          test "$(git -C craft-i18n rev-parse HEAD)" = '3cce58e1cf01573ef18ab2d80680fa1678045cbb'
+          rustup toolchain install 1.100.0 --profile minimal --target wasm32-unknown-unknown
+          rustc +1.100.0 -vV
+          cargo +1.100.0 --version
+          df -h .
+      - name: Workspace WASM checks (official xtask command)
+        env:
+          CRAFT_I18N_DIR: ${{ github.workspace }}/craft-i18n
+          CRAFT_I18N_REQUIRED: '1'
+        run: |
+          set -euo pipefail
+          cargo +1.100.0 run --locked -p xtask --no-default-features -- wasm
+          git diff --exit-code -- Cargo.lock
+          df -h .
+          printf '%s\n' 'Official xtask WASM checks passed. No UI/device/release or full workspace native test claim.' >> "$GITHUB_STEP_SUMMARY"
