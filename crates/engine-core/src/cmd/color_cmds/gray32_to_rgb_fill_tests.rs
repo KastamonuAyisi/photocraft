@@ -264,3 +264,55 @@ fn leaving_grayscale_drops_the_record_of_the_gray_before_widening() {
     s.execute("image.mode.rgb", json!({})).unwrap();
     assert!(s.active().unwrap().doc.gray_before_linear.is_none());
 }
+
+/// #34810: an already encoded RGB tag is not a linearised tag. Copy its
+/// model colours to the recorded gray using the actual source transfer curve.
+#[test]
+fn a_prophoto_encoded_32_bit_rgb_fill_copies_into_widened_gray_using_its_own_curve() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 20, "depth": 8, "mode": "grayscale"})).unwrap();
+    s.execute("edit.assignProfile", json!({"profile": "gray-gamma-2.2"})).unwrap();
+    s.execute("image.mode.bits32", json!({})).unwrap();
+    let gray = {
+        let doc = &s.active().unwrap().doc;
+        let before = widened_gray_record(doc).expect("destination retains its original gray");
+        Profile::parse(&before.own).unwrap()
+    };
+
+    s.execute("file.new", json!({"width": 40, "height": 20})).unwrap();
+    s.execute("image.mode.bits32", json!({})).unwrap();
+    s.execute("edit.convertToProfile", json!({"profile": "prophoto-compat"})).unwrap();
+    let fill = id(&s.execute("layer.newFillLayer.solidColor", json!({"color": "#808080"})).unwrap());
+    let (src, channels) = {
+        let doc = &s.active().unwrap().doc;
+        assert_eq!(doc.depth, SampleType::F32);
+        let src = Profile::parse(doc.icc_profile.as_ref().unwrap()).unwrap();
+        assert!(src.same_colors(Builtin::ProPhotoCompat.profile()), "source must retain the encoded ProPhoto profile");
+        assert!(!src.trc.as_ref().unwrap().iter().all(craft_cms::Curve::is_identity));
+        (src, fill_colour(doc, fill))
+    };
+
+    // Independent CMS oracle: directly transform the stored RGB channels through
+    // the actual profiles, bypassing the production choice of source profile.
+    let intent = s.color().settings.intent();
+    let bpc = s.color().settings.bpc;
+    let to_gray = |p: &Profile| {
+        let mut output = [0.0; 16];
+        Transform::new(p, &gray, intent, bpc).unwrap().eval(&channels, &mut output).unwrap();
+        output[0].clamp(0.0, 1.0)
+    };
+    let expected = to_gray(&src);
+    let mut substituted = src.clone();
+    let srgb = craft_cms::curve::srgb_trc();
+    substituted.trc = Some([srgb.clone(), srgb.clone(), srgb]);
+    let wrong = to_gray(&substituted);
+    assert!((expected - wrong).abs() > 2.0 * TOLERANCE, "fixture must distinguish its own curve: {expected}, substituted {wrong}");
+
+    let copied = s.execute("layer.copyToDocument", json!({"document": 0, "layers": [fill.0]})).unwrap();
+    let copied_id = LayerId(copied["layers"][0].as_u64().unwrap());
+    s.set_active(0);
+    let doc = &s.active().unwrap().doc;
+    let LayerContent::Fill(Fill::Solid(got)) = &doc.layer(copied_id).unwrap().content else { panic!("a solid fill layer") };
+    assert_eq!(got.mode, ColorMode::Grayscale);
+    assert!((got.c[0] - expected).abs() <= TOLERANCE, "copied gray {}, expected {expected}, substituted {wrong}", got.c[0]);
+}
